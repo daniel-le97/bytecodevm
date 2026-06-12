@@ -297,7 +297,7 @@ const Parser = struct {
     }
 
     fn unary(self: *Parser) anyerror!void {
-        if (self.matchAny(&.{ .bang, .minus })) {
+        if (self.matchAny(&.{ .try_kw, .bang, .minus })) {
             try self.unary();
             return;
         }

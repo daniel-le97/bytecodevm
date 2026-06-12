@@ -35,7 +35,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn interpret(source: []const u8, io: std.Io) !void {
-    var vm = zlox.VM.init(std.heap.page_allocator, io);
+    var vm = try zlox.VM.init(std.heap.page_allocator, io);
     defer vm.deinit();
     _ = try vm.interpret(source);
     vm.runScheduler();
@@ -47,7 +47,7 @@ fn runFile(io: std.Io, path: [:0]const u8) !void {
 
     std.debug.print("Running file: {s}\n", .{path});
 
-    var vm = zlox.VM.init(std.heap.page_allocator, io);
+    var vm = try zlox.VM.init(std.heap.page_allocator, io);
     defer vm.deinit();
 
     // Pre-load imports: scan for "import" statements and load them
@@ -87,7 +87,7 @@ fn preloadImports(vm: *zlox.VM, io: std.Io, source: []const u8, parent_path: []c
 
                 try preloadImports(vm, io, import_source, resolved_path);
 
-                var sub_vm = zlox.VM.init(std.heap.page_allocator, io);
+                var sub_vm = try zlox.VM.init(std.heap.page_allocator, io);
                 defer sub_vm.deinit();
                 if (sub_vm.interpret(import_source)) |_| {} else |_| continue;
 

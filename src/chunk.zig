@@ -53,6 +53,7 @@ pub const OpCode = enum(u8) {
     jump_if_false, //  R_src, j16
     jump, //           j16
     loop, //           j16
+    try_abort, //      R_src — crash process if register is nil
 
     // ── Data movement ──
     move, //           R_dst, R_src

@@ -241,6 +241,7 @@ pub const ProcessStatus = enum(u8) {
     running,
     blocked_receive,
     blocked_await,
+    blocked_io,
     crashed,
     done,
 };

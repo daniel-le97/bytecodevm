@@ -1,0 +1,5 @@
+// TCP basic test — listener creation and close
+var listener = try tcpListen(9991);
+print "listen ok";      // listen ok
+tcpClose(listener);
+print "closed";         // closed

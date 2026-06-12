@@ -622,6 +622,13 @@ pub const Compiler = struct {
     }
 
     fn unary(self: *Compiler) u8 {
+        if (self.match(&[_]TokenType{.try_kw})) {
+            const r_src = self.unary();
+            const r_dst = self.target_reg orelse self.allocReg();
+            if (r_src != r_dst) self.emit3(@intFromEnum(OpCode.move), r_dst, r_src);
+            self.emit2(@intFromEnum(OpCode.try_abort), r_dst);
+            return r_dst;
+        }
         if (self.match(&[_]TokenType{.bang})) {
             const r_src = self.unary();
             const r_dst = self.target_reg orelse self.allocReg();

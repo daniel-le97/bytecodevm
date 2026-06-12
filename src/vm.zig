@@ -1,5 +1,6 @@
 //! Register-based virtual machine with local-variable caching for dispatch
 const std = @import("std");
+const xev = @import("xev");
 const Chunk = @import("chunk.zig").Chunk;
 const OpCode = @import("chunk.zig").OpCode;
 const Value = @import("value.zig").Value;
@@ -53,7 +54,21 @@ pub const VM = struct {
     yield_requested: bool = false,
     parent_vm: ?*VM = null, // set for sub-VMs so they can find their process entry
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io) VM {
+    // ── libxev event loop for async I/O ──
+    xev_loop: xev.Loop = undefined,
+    xev_timer: xev.Timer = undefined,
+    /// Count of pending IO completions. Scheduler runs until this reaches 0
+    /// AND the ready queue is empty.
+    io_pending: u32 = 0,
+
+    // ── TCP handle storage (indexed by handle = index + 1) ──
+    tcp_listeners: std.ArrayList(*xev.TCP),
+    tcp_connections: std.ArrayList(*xev.TCP),
+    /// Set to true for entries that have been closed (handles freed).
+    tcp_listener_closed: std.ArrayList(bool),
+    tcp_connection_closed: std.ArrayList(bool),
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) !VM {
         var vm = VM{
             .allocator = allocator,
             .io = io,
@@ -62,6 +77,13 @@ pub const VM = struct {
             .process_objs = .{ .items = &.{}, .capacity = 0 },
             .ready_queue = .{ .items = &.{}, .capacity = 0 },
             .blocked_await = std.AutoHashMap(u64, usize).init(allocator),
+            .xev_loop = try xev.Loop.init(.{}),
+            .xev_timer = try xev.Timer.init(),
+            .io_pending = 0,
+            .tcp_listeners = .{ .items = &.{}, .capacity = 0 },
+            .tcp_connections = .{ .items = &.{}, .capacity = 0 },
+            .tcp_listener_closed = .{ .items = &.{}, .capacity = 0 },
+            .tcp_connection_closed = .{ .items = &.{}, .capacity = 0 },
         };
         builtin.register(&vm) catch {};
         return vm;
@@ -88,6 +110,34 @@ pub const VM = struct {
         self.process_objs.deinit(self.allocator);
         self.ready_queue.deinit(self.allocator);
         self.blocked_await.deinit();
+        // Clean up TCP handles
+        for (self.tcp_listeners.items, self.tcp_listener_closed.items) |l, closed| {
+            if (!closed) {
+                if (comptime @import("builtin").os.tag == .windows) {
+                    _ = std.os.windows.CloseHandle(@ptrCast(l.fd));
+                } else {
+                    _ = std.posix.system.close(@intCast(l.fd));
+                }
+                self.allocator.destroy(l);
+            }
+        }
+        self.tcp_listeners.deinit(self.allocator);
+        self.tcp_listener_closed.deinit(self.allocator);
+        for (self.tcp_connections.items, self.tcp_connection_closed.items) |c_ptr, closed| {
+            if (!closed) {
+                if (comptime @import("builtin").os.tag == .windows) {
+                    _ = std.os.windows.CloseHandle(@ptrCast(c_ptr.fd));
+                } else {
+                    _ = std.posix.system.close(@intCast(c_ptr.fd));
+                }
+                self.allocator.destroy(c_ptr);
+            }
+        }
+        self.tcp_connections.deinit(self.allocator);
+        self.tcp_connection_closed.deinit(self.allocator);
+        // Clean up xev resources
+        self.xev_timer.deinit();
+        self.xev_loop.deinit();
         var obj = self.objects;
         while (obj) |o| {
             const next = o.next;
@@ -229,7 +279,13 @@ pub const VM = struct {
                     ip += 1;
                     const b = code[ip];
                     ip += 1;
-                    self.registers[reg_base + d] = .{ .number = self.registers[reg_base + a].number + self.registers[reg_base + b].number };
+                    const va = self.registers[reg_base + a];
+                    const vb = self.registers[reg_base + b];
+                    if (va == .number and vb == .number) {
+                        self.registers[reg_base + d] = .{ .number = va.number + vb.number };
+                    } else {
+                        self.registers[reg_base + d] = self.binaryOpResult(.add, va, vb) catch |e| return e;
+                    }
                 },
                 .sub_number => {
                     const d = code[ip];
@@ -556,6 +612,13 @@ pub const VM = struct {
                     ip += 1;
                     self.printValue(self.registers[reg_base + src]);
                 },
+                .try_abort => {
+                    const src = code[ip];
+                    ip += 1;
+                    if (self.registers[reg_base + src] == .nil) {
+                        return error.TryFailed;
+                    }
+                },
                 .@"return" => {
                     const src = code[ip];
                     ip += 1;
@@ -785,7 +848,7 @@ pub const VM = struct {
 
         // Create a new sub-VM for this process
         const sub_vm = try root.allocator.create(VM);
-        sub_vm.* = VM.init(root.allocator, root.io);
+        sub_vm.* = try VM.init(root.allocator, root.io);
         sub_vm.parent_vm = root;
 
         // Create the process object
@@ -822,19 +885,46 @@ pub const VM = struct {
         return .{ .number = @as(f64, @floatFromInt(pid)) };
     }
 
-    /// Run the scheduler loop — processes all ready processes cooperatively.
+    /// Run the scheduler loop — processes all ready processes cooperatively,
+    /// pumping the libxev event loop whenever there are no ready processes
+    /// but there are still pending IO operations.
     /// Call this after interpret() returns, or whenever you want to process
     /// pending spawned processes.
     pub fn runScheduler(self: *VM) void {
-        while (self.ready_queue.items.len > 0) {
-            self.schedulerTick();
+        while (self.ready_queue.items.len > 0 or self.io_pending > 0) {
+            if (self.ready_queue.items.len > 0) {
+                self.schedulerTick();
+            } else {
+                // No ready processes but IO is pending — block until something completes
+                self.pumpIo(.once);
+            }
+        }
+    }
+
+    /// Pump the libxev event loop to process IO completions.
+    /// Completions will wake blocked processes and add them back to the ready queue.
+    pub fn pumpIo(self: *VM, mode: enum { no_wait, once }) void {
+        switch (mode) {
+            .no_wait => {
+                // Drain all available completions by pumping multiple times
+                var i: usize = 0;
+                while (i < 8) : (i += 1) {
+                    self.xev_loop.run(.no_wait) catch {};
+                }
+            },
+            .once => {
+                self.xev_loop.run(.once) catch {};
+            },
         }
     }
 
     /// Run one tick of the scheduler: pick the next ready process and run it
-    /// for a budget of instructions.
+    /// for a budget of instructions, then pump IO completions.
     pub fn schedulerTick(self: *VM) void {
-        if (self.ready_queue.items.len == 0) return;
+        if (self.ready_queue.items.len == 0) {
+            self.pumpIo(.no_wait);
+            return;
+        }
 
         const idx = self.ready_queue.orderedRemove(0);
         const sub_vm = self.sub_vms.items[idx];
@@ -858,6 +948,7 @@ pub const VM = struct {
                 error.OnlyInstancesHaveMethods => "only instances have methods",
                 error.SuperclassMustBeClass => "superclass must be a class",
                 error.UndefinedProperty => "undefined property",
+                error.TryFailed => "try failed",
                 else => "unknown error",
             };
             self.handleProcessExit(idx);
@@ -885,6 +976,9 @@ pub const VM = struct {
                 self.handleProcessExit(idx);
             },
         }
+
+        // After each tick, pump IO completions (non-blocking)
+        self.pumpIo(.no_wait);
     }
 
     /// Deliver exit signals to all processes linked to the given process.

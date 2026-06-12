@@ -28,6 +28,8 @@ pub fn build(b: *std.Build) void {
     // to our consumers. We must give it a name because a Zig package can expose
     // multiple modules and consumers will need to be able to specify which
     // module they want to access.
+    const xev_dep = b.dependency("libxev", .{ .target = target, .optimize = optimize });
+
     const mod = b.addModule("zlox", .{
         // The root source file is the "entry point" of this module. Users of
         // this module will only be able to access public declarations contained
@@ -39,6 +41,9 @@ pub fn build(b: *std.Build) void {
         // Later on we'll use this module as the root module of a test executable
         // which requires us to specify a target.
         .target = target,
+        .imports = &.{
+            .{ .name = "xev", .module = xev_dep.module("xev") },
+        },
     });
 
     // Here we define an executable. An executable needs to have a root module
@@ -57,6 +62,7 @@ pub fn build(b: *std.Build) void {
     //
     // If neither case applies to you, feel free to delete the declaration you
     // don't need and to put everything under a single module.
+
     const exe = b.addExecutable(.{
         .name = "zlox",
         .root_module = b.createModule(.{
@@ -79,6 +85,7 @@ pub fn build(b: *std.Build) void {
                 // can be extremely useful in case of collisions (which can happen
                 // importing modules from different packages).
                 .{ .name = "zlox", .module = mod },
+                .{ .name = "xev", .module = xev_dep.module("xev") },
             },
         }),
     });
@@ -156,6 +163,10 @@ pub fn build(b: *std.Build) void {
         "tests/logical.lox",
         "tests/imports.lox",
         "tests/stdlib.lox",
+        "tests/fib.lox",
+        "tests/concurrency.lox",
+        "tests/tcp_basic.lox",
+        "tests/tcp_echo.lox",
     };
 
     for (fixtures) |fixture| {

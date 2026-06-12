@@ -1,0 +1,43 @@
+module net;
+
+// ── High-level TCP API ──
+// Wraps the low-level native functions for convenience.
+//
+// Usage:
+//   import "std/net.lox";
+//   var srv = net.listen(8080);
+//   var conn = net.accept(srv);
+//   var data = net.read(conn, 1024);
+//   net.write(conn, data);
+//   net.close(conn);
+//   net.close(srv);
+
+// Listen on a port. Returns a listener handle, or -1 on failure.
+fun listen(port) {
+  return tcpListen(port);
+}
+
+// Accept a connection. Returns a connection handle, or nil.
+fun accept(listener) {
+  return tcpAccept(listener);
+}
+
+// Connect to a host:port. Returns a connection handle, or nil.
+fun connect(host, port) {
+  return tcpConnect(host, port);
+}
+
+// Read up to n bytes. Returns a string, or nil if closed.
+fun read(conn, n) {
+  return tcpRead(conn, n);
+}
+
+// Write data. Returns true on success.
+fun write(conn, data) {
+  return tcpWrite(conn, data);
+}
+
+// Close a handle.
+fun close(handle) {
+  tcpClose(handle);
+}

@@ -1,5 +1,6 @@
 //! Built-in native functions for the Lox VM
 const std = @import("std");
+const xev = @import("xev");
 const Value = @import("value.zig").Value;
 const ObjClosure = @import("value.zig").ObjClosure;
 const ProcessStatus = @import("value.zig").ProcessStatus;
@@ -21,7 +22,22 @@ pub fn register(vm: *VM) !void {
     try vm.defineNative("process_flag", processFlagNative);
     try vm.defineNative("link", linkNative);
     try vm.defineNative("supervise_opt", superviseOptNative);
+    try vm.defineNative("sleep", sleepNative);
+    try vm.defineNative("tcpListen", tcpListenNative);
+    try vm.defineNative("tcpAccept", tcpAcceptNative);
+    try vm.defineNative("tcpConnect", tcpConnectNative);
+    try vm.defineNative("tcpRead", tcpReadNative);
+    try vm.defineNative("tcpWrite", tcpWriteNative);
+    try vm.defineNative("tcpClose", tcpCloseNative);
 }
+
+/// Heap-allocated context for a libxev timer callback.
+/// Freed by the callback after waking the sleeping process.
+const SleepContext = struct {
+    vm: *VM,
+    pid: u64,
+    completion: xev.Completion,
+};
 
 fn clockNative(vm: *VM, args: []const Value) Value {
     _ = args;
@@ -161,7 +177,58 @@ fn selfNative(vm: *VM, args: []const Value) Value {
 /// yield() — voluntarily give up the remainder of the current timeslice.
 fn yieldNative(vm: *VM, args: []const Value) Value {
     _ = args;
-    _ = vm;
+    vm.yield_requested = true;
+    return .nil;
+}
+
+/// libxev timer callback — wakes the process that called sleep().
+fn sleepCallback(ud: ?*SleepContext, loop: *xev.Loop, c: *xev.Completion, result: xev.Timer.RunError!void) xev.CallbackAction {
+    _ = loop;
+    _ = c;
+    _ = result catch return .disarm;
+
+    const ctx = ud.?;
+    const root: *VM = ctx.vm.parent_vm orelse ctx.vm;
+
+    // Wake the sleeping process
+    for (root.process_objs.items, 0..) |p, i| {
+        if (p.id == ctx.pid and p.status == .blocked_io) {
+            p.status = .ready;
+            root.ready_queue.append(root.allocator, i) catch {};
+            break;
+        }
+    }
+
+    root.io_pending -|= 1;
+    root.allocator.destroy(ctx);
+    return .disarm;
+}
+
+/// sleep(ms) — suspend the current process for `ms` milliseconds.
+/// Uses libxev's async timer so the VM can run other processes while sleeping.
+/// The sleeping process is woken up automatically by the event loop callback.
+fn sleepNative(vm: *VM, args: []const Value) Value {
+    if (args.len < 1 or args[0] != .number) return .nil;
+    const ms = @as(u64, @intFromFloat(args[0].number));
+
+    if (currentProcess(vm)) |info| {
+        // Allocate a context that will outlive this call
+        const ctx = vm.allocator.create(SleepContext) catch return .nil;
+        ctx.* = .{
+            .vm = vm,
+            .pid = info.obj.id,
+            .completion = .{},
+        };
+
+        // Use the root VM's loop and timer for all IO
+        const root: *VM = vm.parent_vm orelse vm;
+        root.io_pending += 1;
+        root.xev_timer.run(&root.xev_loop, &ctx.completion, ms, SleepContext, ctx, sleepCallback);
+
+        // Block this process — the callback will wake it
+        info.obj.status = .blocked_io;
+        vm.yield_requested = true;
+    }
     return .nil;
 }
 
@@ -289,3 +356,314 @@ fn superviseOptNative(vm: *VM, args: []const Value) Value {
 
     return pid_val;
 }
+
+// ─────────────────────────────────────
+// Async TCP (using libxev)
+// ─────────────────────────────────────
+
+/// Helper: get the root VM that owns the event loop and handle storage.
+fn rootVm(vm: *VM) *VM {
+    return vm.parent_vm orelse vm;
+}
+
+/// Helper to deliver an IO result to a sleeping process's mailbox
+/// and wake it up. Used by TCP operation callbacks.
+fn wakeProcessWithResult(root: *VM, pid: u64, result: Value) void {
+    for (root.process_objs.items, 0..) |p, i| {
+        if (p.id == pid) {
+            p.mailbox.append(p.allocator, result) catch {};
+            if (p.status == .blocked_io or p.status == .blocked_receive) {
+                p.status = .ready;
+                root.ready_queue.append(root.allocator, i) catch {};
+            }
+            root.io_pending -|= 1;
+            break;
+        }
+    }
+}
+
+/// Start an async IO operation and block the current process.
+/// The callback will deliver the result to the process mailbox.
+fn startAndBlock(vm: *VM) void {
+    if (currentProcess(vm)) |info| {
+        info.obj.status = .blocked_io;
+        vm.yield_requested = true;
+    }
+}
+
+/// Non-blocking busy-wait for IO completion.
+/// Called from the ROOT VM only (e.g., in the main script).
+fn ioWaitLoop(root: *VM, done: *bool) void {
+    while (!done.*) {
+        root.schedulerTick();
+    }
+}
+
+/// Close a socket fd without linking libc.
+fn closeSocket(fd: anytype) void {
+    if (comptime @import("builtin").os.tag == .windows) {
+        _ = std.os.windows.CloseHandle(@ptrCast(fd));
+    } else {
+        _ = std.posix.system.close(@intCast(fd));
+    }
+}
+
+// ── TCP operation contexts & callbacks ──
+
+/// Helper: store a new TCP connection and return its handle.
+fn storeConn(root: *VM, tcp: xev.TCP) f64 {
+    const ptr = root.allocator.create(xev.TCP) catch return -1;
+    ptr.* = tcp;
+    const handle = root.tcp_connections.items.len + 1;
+    root.tcp_connections.append(root.allocator, ptr) catch {
+        closeSocket(tcp.fd);
+        root.allocator.destroy(ptr);
+        return -1;
+    };
+    root.tcp_connection_closed.append(root.allocator, false) catch {
+        closeSocket(tcp.fd);
+        root.allocator.destroy(ptr);
+        return -1;
+    };
+    return @floatFromInt(handle);
+}
+
+/// tcpListen(port) → handle (number) — synchronous, creates a TCP listener.
+fn tcpListenNative(vm: *VM, args: []const Value) Value {
+    if (args.len < 1 or args[0] != .number) return .nil;
+    const port = @as(u16, @intFromFloat(args[0].number));
+
+    const root = rootVm(vm);
+    const ip = std.Io.net.IpAddress.parse("127.0.0.1", port) catch return .nil;
+
+    const tcp = root.allocator.create(xev.TCP) catch return .nil;
+    tcp.* = xev.TCP.init(ip) catch {
+        root.allocator.destroy(tcp);
+        return .nil;
+    };
+    tcp.bind(ip) catch {
+        closeSocket(tcp.fd);
+        root.allocator.destroy(tcp);
+        return .nil;
+    };
+    tcp.listen(128) catch {
+        closeSocket(tcp.fd);
+        root.allocator.destroy(tcp);
+        return .nil;
+    };
+
+    const handle = root.tcp_listeners.items.len + 1;
+    root.tcp_listeners.append(root.allocator, tcp) catch {
+        closeSocket(tcp.fd);
+        root.allocator.destroy(tcp);
+        return .nil;
+    };
+    root.tcp_listener_closed.append(root.allocator, false) catch {
+        closeSocket(tcp.fd);
+        root.allocator.destroy(tcp);
+        return .nil;
+    };
+    return .{ .number = @as(f64, @floatFromInt(handle)) };
+}
+
+// ── Accept (yield pattern) ──
+
+const AcceptCtx = struct {
+    root: *VM,
+    pid: u64,
+    completion: xev.Completion,
+};
+
+fn acceptCb(ud: ?*AcceptCtx, _: *xev.Loop, _: *xev.Completion, r: xev.AcceptError!xev.TCP) xev.CallbackAction {
+    const ctx = ud.?;
+    if (r) |conn| {
+        const h = storeConn(ctx.root, conn);
+        wakeProcessWithResult(ctx.root, ctx.pid, .{ .number = h });
+    } else |_| {
+        wakeProcessWithResult(ctx.root, ctx.pid, .nil);
+    }
+    ctx.root.allocator.destroy(ctx);
+    return .disarm;
+}
+
+/// tcpAccept(listener_handle) → nil (result delivered via receive())
+fn tcpAcceptNative(vm: *VM, args: []const Value) Value {
+    if (args.len < 1 or args[0] != .number) return .nil;
+    const h = @as(usize, @intFromFloat(args[0].number));
+    if (h == 0) return .nil;
+    const root = rootVm(vm);
+    if (h - 1 >= root.tcp_listeners.items.len) return .nil;
+
+    if (currentProcess(vm)) |info| {
+        const ctx = root.allocator.create(AcceptCtx) catch return .nil;
+        ctx.* = .{ .root = root, .pid = info.obj.id, .completion = .{} };
+        root.io_pending += 1;
+        root.tcp_listeners.items[h - 1].accept(&root.xev_loop, &ctx.completion, AcceptCtx, ctx, acceptCb);
+        startAndBlock(vm);
+    }
+    return .nil;
+}
+
+// ── Connect (yield pattern) ──
+
+const ConnectCtx = struct {
+    root: *VM,
+    pid: u64,
+    tcp: *xev.TCP,
+    completion: xev.Completion,
+};
+
+fn connectCb(ud: ?*ConnectCtx, _: *xev.Loop, _: *xev.Completion, _: xev.TCP, r: xev.ConnectError!void) xev.CallbackAction {
+    const ctx = ud.?;
+    if (r) |_| {
+        const h = storeConn(ctx.root, ctx.tcp.*);
+        wakeProcessWithResult(ctx.root, ctx.pid, .{ .number = h });
+    } else |_| {
+        closeSocket(ctx.tcp.fd);
+        ctx.root.allocator.destroy(ctx.tcp);
+        wakeProcessWithResult(ctx.root, ctx.pid, .nil);
+    }
+    ctx.root.allocator.destroy(ctx);
+    return .disarm;
+}
+
+/// tcpConnect(host, port) → nil (result delivered via receive())
+fn tcpConnectNative(vm: *VM, args: []const Value) Value {
+    if (args.len < 2 or args[0] != .string or args[1] != .number) return .nil;
+    const host = args[0].string;
+    const port = @as(u16, @intFromFloat(args[1].number));
+    const root = rootVm(vm);
+    const ip = std.Io.net.IpAddress.parse(host, port) catch return .nil;
+
+    const tcp = root.allocator.create(xev.TCP) catch return .nil;
+    tcp.* = xev.TCP.init(ip) catch {
+        root.allocator.destroy(tcp);
+        return .nil;
+    };
+
+    if (currentProcess(vm)) |info| {
+        const ctx = root.allocator.create(ConnectCtx) catch {
+            closeSocket(tcp.fd);
+            root.allocator.destroy(tcp);
+            return .nil;
+        };
+        ctx.* = .{ .root = root, .pid = info.obj.id, .tcp = tcp, .completion = .{} };
+        root.io_pending += 1;
+        tcp.connect(&root.xev_loop, &ctx.completion, ip, ConnectCtx, ctx, connectCb);
+        startAndBlock(vm);
+    }
+    return .nil;
+}
+
+// ── Read (yield pattern) ──
+
+const ReadCtx = struct {
+    root: *VM,
+    pid: u64,
+    buf: [4096]u8,
+    completion: xev.Completion,
+};
+
+fn readCb(ud: ?*ReadCtx, _: *xev.Loop, _: *xev.Completion, _: xev.TCP, _: xev.ReadBuffer, r: xev.ReadError!usize) xev.CallbackAction {
+    const ctx = ud.?;
+    const n = r catch 0;
+    const result = if (n > 0) blk: {
+        const data = ctx.root.allocator.dupe(u8, ctx.buf[0..n]) catch break :blk .nil;
+        break :blk Value{ .string = data };
+    } else .nil;
+    wakeProcessWithResult(ctx.root, ctx.pid, result);
+    ctx.root.allocator.destroy(ctx);
+    return .disarm;
+}
+
+/// tcpRead(conn_handle, n) → nil (result delivered via receive())
+fn tcpReadNative(vm: *VM, args: []const Value) Value {
+    if (args.len < 2 or args[0] != .number) return .nil;
+    const h = @as(usize, @intFromFloat(args[0].number));
+    if (h == 0) return .nil;
+    const root = rootVm(vm);
+    if (h - 1 >= root.tcp_connections.items.len) return .nil;
+    const conn = root.tcp_connections.items[h - 1];
+
+    if (currentProcess(vm)) |info| {
+        const ctx = root.allocator.create(ReadCtx) catch return .nil;
+        ctx.* = .{ .root = root, .pid = info.obj.id, .buf = undefined, .completion = .{} };
+        root.io_pending += 1;
+        conn.read(&root.xev_loop, &ctx.completion, .{ .slice = &ctx.buf }, ReadCtx, ctx, readCb);
+        startAndBlock(vm);
+    }
+    return .nil;
+}
+
+// ── Write (yield pattern) ──
+
+const WriteCtx = struct {
+    root: *VM,
+    pid: u64,
+    completion: xev.Completion,
+};
+
+fn writeCb(ud: ?*WriteCtx, _: *xev.Loop, _: *xev.Completion, _: xev.TCP, _: xev.WriteBuffer, r: xev.WriteError!usize) xev.CallbackAction {
+    const ctx = ud.?;
+    const ok: bool = blk: {
+        if (r) |_| {
+            break :blk true;
+        } else |_| {
+            break :blk false;
+        }
+    };
+    wakeProcessWithResult(ctx.root, ctx.pid, .{ .boolean = ok });
+    ctx.root.allocator.destroy(ctx);
+    return .disarm;
+}
+
+/// tcpWrite(conn_handle, data) → nil (result delivered via receive())
+fn tcpWriteNative(vm: *VM, args: []const Value) Value {
+    if (args.len < 2 or args[0] != .number) return .nil;
+    const h = @as(usize, @intFromFloat(args[0].number));
+    if (h == 0) return .nil;
+    const root = rootVm(vm);
+    if (h - 1 >= root.tcp_connections.items.len) return .nil;
+    const conn = root.tcp_connections.items[h - 1];
+    const data = if (args[1] == .string) args[1].string else return .{ .boolean = false };
+
+    if (currentProcess(vm)) |info| {
+        const ctx = root.allocator.create(WriteCtx) catch return .nil;
+        ctx.* = .{ .root = root, .pid = info.obj.id, .completion = .{} };
+        root.io_pending += 1;
+        conn.write(&root.xev_loop, &ctx.completion, .{ .slice = data }, WriteCtx, ctx, writeCb);
+        startAndBlock(vm);
+    }
+    return .nil;
+}
+
+/// tcpClose(handle) → nil
+fn tcpCloseNative(vm: *VM, args: []const Value) Value {
+    if (args.len < 1 or args[0] != .number) return .nil;
+    const handle = @as(usize, @intFromFloat(args[0].number));
+    if (handle == 0) return .nil;
+    const idx = handle - 1;
+
+    const root = rootVm(vm);
+
+    // Try listeners first
+    if (idx < root.tcp_listeners.items.len and !root.tcp_listener_closed.items[idx]) {
+        const tcp = root.tcp_listeners.items[idx];
+        closeSocket(tcp.fd);
+        root.allocator.destroy(tcp);
+        root.tcp_listener_closed.items[idx] = true;
+        return .nil;
+    }
+
+    // Try connections
+    if (idx < root.tcp_connections.items.len and !root.tcp_connection_closed.items[idx]) {
+        const tcp = root.tcp_connections.items[idx];
+        closeSocket(tcp.fd);
+        root.allocator.destroy(tcp);
+        root.tcp_connection_closed.items[idx] = true;
+        return .nil;
+    }
+
+    return .nil;
+}
+//

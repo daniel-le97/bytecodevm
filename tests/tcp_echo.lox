@@ -1,0 +1,43 @@
+// TCP echo test — client sends "ping", server echoes "ping-echo" back
+// Uses async IO: tcpConnect/tcpAccept/tcpRead/tcpWrite return nil
+// and deliver results via receive()
+// Uses `try` — crashes the process on nil (let-it-crash style)
+
+// ── Client process ──
+fun tcpClient(host, port) {
+  tcpConnect(host, port);
+  var conn = try receive();
+
+  tcpWrite(conn, "ping");
+  var wrote = try receive();
+  print wrote;          // true
+
+  tcpRead(conn, 64);
+  var reply = try receive();
+  print reply;          // ping-echo
+
+  tcpClose(conn);
+  print "c done";       // c done
+}
+
+// ── Server ──
+var listener = try tcpListen(9997);
+print "lstn ok";        // lstn ok
+
+spawn(tcpClient, "127.0.0.1", 9997);
+
+tcpAccept(listener);
+var conn = try receive();
+print "acc ok";         // acc ok
+
+tcpRead(conn, 64);
+var data = try receive();
+print data;             // ping
+
+var echoed = data + "-echo";
+tcpWrite(conn, echoed);
+var wr = try receive();
+
+tcpClose(conn);
+tcpClose(listener);
+print "srv done";       // srv done
