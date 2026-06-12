@@ -29,6 +29,7 @@ pub fn register(vm: *VM) !void {
     try vm.defineNative("tcpRead", tcpReadNative);
     try vm.defineNative("tcpWrite", tcpWriteNative);
     try vm.defineNative("tcpClose", tcpCloseNative);
+    try vm.defineNative("print", printNative);
 }
 
 /// Heap-allocated context for a libxev timer callback.
@@ -38,6 +39,11 @@ const SleepContext = struct {
     pid: u64,
     completion: xev.Completion,
 };
+
+fn printNative(vm: *VM, args: []const Value) Value {
+    if (args.len > 0) vm.printValue(args[0]);
+    return .nil;
+}
 
 fn clockNative(vm: *VM, args: []const Value) Value {
     _ = args;

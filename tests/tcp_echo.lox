@@ -10,29 +10,29 @@ fun tcpClient(host, port) {
 
   tcpWrite(conn, "ping");
   var wrote = try receive();
-  print wrote;          // true
+  print(wrote);          // true
 
   tcpRead(conn, 64);
   var reply = try receive();
-  print reply;          // ping-echo
+  print(reply);          // ping-echo
 
   tcpClose(conn);
-  print "c done";       // c done
+  print("c done");       // c done
 }
 
 // ── Server ──
 var listener = try tcpListen(9997);
-print "lstn ok";        // lstn ok
+print("lstn ok");        // lstn ok
 
 spawn(tcpClient, "127.0.0.1", 9997);
 
 tcpAccept(listener);
 var conn = try receive();
-print "acc ok";         // acc ok
+print("acc ok");         // acc ok
 
 tcpRead(conn, 64);
 var data = try receive();
-print data;             // ping
+print(data);             // ping
 
 var echoed = data + "-echo";
 tcpWrite(conn, echoed);
@@ -40,4 +40,4 @@ var wr = try receive();
 
 tcpClose(conn);
 tcpClose(listener);
-print "srv done";       // srv done
+print("srv done");       // srv done

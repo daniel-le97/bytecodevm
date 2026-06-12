@@ -75,7 +75,6 @@ pub const OpCode = enum(u8) {
 
     // ── I/O and modules ──
     import_module, //  path_cx, name_cx
-    print, //          R_src
 
     // ── Exit ──
     @"return", //      R_src
@@ -188,7 +187,7 @@ pub const Chunk = struct {
             .get_super => self.rconst("GET_SUPER", offset),
             .super_invoke => self.reg2const("SUPER_INVOKE", offset),
             .import_module => self.reg2("IMPORT", offset),
-            .print => self.reg("PRINT", offset, 1),
+
             .@"return" => self.reg("RETURN", offset, 1),
         };
     }

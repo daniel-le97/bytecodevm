@@ -10,7 +10,7 @@ class Foo {
 }
 
 var foo = Foo(3);
-print foo.getV(); // 3
+print(foo.getV()); // 3
 
 foo.v = 5;
-print foo.getV(); // 5
+print(foo.getV()); // 5

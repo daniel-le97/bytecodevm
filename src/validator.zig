@@ -166,7 +166,6 @@ const Parser = struct {
     }
 
     fn statement(self: *Parser) anyerror!void {
-        if (self.match(.print)) return self.printStatement();
         if (self.match(.@"return")) return self.returnStatement();
         if (self.match(.if_kw)) return self.ifStatement();
         if (self.match(.while_kw)) return self.whileStatement();
@@ -180,11 +179,6 @@ const Parser = struct {
 
     fn simpleStatement(self: *Parser) anyerror!void {
         try self.consume(.semicolon, "Expect ';' after statement.");
-    }
-
-    fn printStatement(self: *Parser) anyerror!void {
-        try self.expression();
-        try self.consume(.semicolon, "Expect ';' after value.");
     }
 
     fn returnStatement(self: *Parser) anyerror!void {

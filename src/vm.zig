@@ -607,11 +607,6 @@ pub const VM = struct {
                     _ = code[ip];
                     ip += 1;
                 },
-                .print => {
-                    const src = code[ip];
-                    ip += 1;
-                    self.printValue(self.registers[reg_base + src]);
-                },
                 .try_abort => {
                     const src = code[ip];
                     ip += 1;
@@ -807,7 +802,7 @@ pub const VM = struct {
         }
     }
 
-    fn printValue(self: *VM, value: Value) void {
+    pub fn printValue(self: *VM, value: Value) void {
         _ = self;
         switch (value) {
             .number => |n| std.debug.print("{}\n", .{n}),

@@ -4,14 +4,14 @@
 fun countTo(n) {
   var i = 0;
   while (i < n) {
-    print i;
+    print(i);
     i = i + 1;
   }
 }
 
 var pid_a = spawn(countTo, 3);
 await(pid_a);
-print 100;
+print(100);
 
 // ── 2. Actor with while loop + blocking receive ──
 fun echoActor() {
@@ -20,7 +20,7 @@ fun echoActor() {
     if (msg == -1) {
       return 999;
     }
-    print msg;
+    print(msg);
   }
 }
 
@@ -29,12 +29,12 @@ send(pid_e, 10);
 send(pid_e, 20);
 send(pid_e, -1);
 var r = await(pid_e);
-print r;
+print(r);
 
 // ── 3. Simple send/receive without loop ──
 fun recvOne() {
   var m = receive();
-  print m;
+  print(m);
 }
 
 var pid_r = spawn(recvOne);
@@ -50,5 +50,5 @@ fun looper() {
 
 var pid_g = spawn(looper);
 abort(pid_g);
-print 300;
+print(300);
 

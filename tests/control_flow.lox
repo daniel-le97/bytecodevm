@@ -5,13 +5,13 @@ while (a < 3) {
 }
 
 if (a == 3) {
-  print a; // 3
+  print(a); // 3
 } else {
-  print 0;
+  print(0);
 }
 
 if (a != 3) {
-  print 0;
+  print(0);
 } else {
-  print "ok"; // ok
+  print("ok"); // ok
 }

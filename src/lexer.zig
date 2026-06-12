@@ -44,7 +44,6 @@ pub const TokenType = enum {
     module_kw,
     nil,
     or_kw,
-    print,
     @"return",
     super,
     this,
@@ -182,7 +181,7 @@ pub const Lexer = struct {
 
     fn identifierType(self: *Lexer) TokenType {
         const lexeme = self.source[self.start..self.current];
-        return if (std.mem.eql(u8, lexeme, "and")) .and_kw else if (std.mem.eql(u8, lexeme, "break")) .break_kw else if (std.mem.eql(u8, lexeme, "class")) .class else if (std.mem.eql(u8, lexeme, "continue")) .continue_kw else if (std.mem.eql(u8, lexeme, "else")) .else_kw else if (std.mem.eql(u8, lexeme, "false")) .false_kw else if (std.mem.eql(u8, lexeme, "for")) .for_kw else if (std.mem.eql(u8, lexeme, "fun")) .fun else if (std.mem.eql(u8, lexeme, "if")) .if_kw else if (std.mem.eql(u8, lexeme, "import")) .import_kw else if (std.mem.eql(u8, lexeme, "module")) .module_kw else if (std.mem.eql(u8, lexeme, "nil")) .nil else if (std.mem.eql(u8, lexeme, "or")) .or_kw else if (std.mem.eql(u8, lexeme, "print")) .print else if (std.mem.eql(u8, lexeme, "return")) .@"return" else if (std.mem.eql(u8, lexeme, "super")) .super else if (std.mem.eql(u8, lexeme, "this")) .this else if (std.mem.eql(u8, lexeme, "true")) .true_kw else if (std.mem.eql(u8, lexeme, "try")) .try_kw else if (std.mem.eql(u8, lexeme, "var")) .@"var" else if (std.mem.eql(u8, lexeme, "while")) .while_kw else .identifier;
+        return if (std.mem.eql(u8, lexeme, "and")) .and_kw else if (std.mem.eql(u8, lexeme, "break")) .break_kw else if (std.mem.eql(u8, lexeme, "class")) .class else if (std.mem.eql(u8, lexeme, "continue")) .continue_kw else if (std.mem.eql(u8, lexeme, "else")) .else_kw else if (std.mem.eql(u8, lexeme, "false")) .false_kw else if (std.mem.eql(u8, lexeme, "for")) .for_kw else if (std.mem.eql(u8, lexeme, "fun")) .fun else if (std.mem.eql(u8, lexeme, "if")) .if_kw else if (std.mem.eql(u8, lexeme, "import")) .import_kw else if (std.mem.eql(u8, lexeme, "module")) .module_kw else if (std.mem.eql(u8, lexeme, "nil")) .nil else if (std.mem.eql(u8, lexeme, "or")) .or_kw else if (std.mem.eql(u8, lexeme, "return")) .@"return" else if (std.mem.eql(u8, lexeme, "super")) .super else if (std.mem.eql(u8, lexeme, "this")) .this else if (std.mem.eql(u8, lexeme, "true")) .true_kw else if (std.mem.eql(u8, lexeme, "try")) .try_kw else if (std.mem.eql(u8, lexeme, "var")) .@"var" else if (std.mem.eql(u8, lexeme, "while")) .while_kw else .identifier;
     }
 
     fn skipWhitespace(self: *Lexer) void {

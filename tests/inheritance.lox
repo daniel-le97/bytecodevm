@@ -24,8 +24,8 @@ class B < A {
 }
 
 var b = B(2);
-print b.value();  // 3
-print b.label();  // AB// Inheritance and super smoke test for zox
+print(b.value());  // 3
+print(b.label());  // AB// Inheritance and super smoke test for zox
 class A {
   init(v) {
     this.v = v;
@@ -51,5 +51,5 @@ class B < A {
 }
 
 var b = B(2);
-print b.value();  // 3
-print b.label();  // AB
+print(b.value());  // 3
+print(b.label());  // AB

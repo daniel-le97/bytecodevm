@@ -291,7 +291,6 @@ pub const Compiler = struct {
     // ── Statements ──
 
     fn statement(self: *Compiler) void {
-        if (self.match(&[_]TokenType{.print})) return self.printStatement();
         if (self.match(&[_]TokenType{.if_kw})) return self.ifStatement();
         if (self.match(&[_]TokenType{.while_kw})) return self.whileStatement();
         if (self.match(&[_]TokenType{.for_kw})) return self.forStatement();
@@ -305,12 +304,6 @@ pub const Compiler = struct {
         if (self.match(&[_]TokenType{.break_kw})) return self.breakStatement();
         if (self.match(&[_]TokenType{.continue_kw})) return self.continueStatement();
         self.expressionStatement();
-    }
-
-    fn printStatement(self: *Compiler) void {
-        const r = self.expression();
-        self.consume(.semicolon, "Expect ';' after value.") catch return;
-        self.emit2(@intFromEnum(OpCode.print), r);
     }
 
     fn expressionStatement(self: *Compiler) void {
@@ -1066,7 +1059,7 @@ pub const Compiler = struct {
         while (self.current.type != .eof) {
             if (self.previous.type == .semicolon) return;
             switch (self.current.type) {
-                .class, .fun, .@"var", .for_kw, .if_kw, .while_kw, .print, .@"return" => return,
+                .class, .fun, .@"var", .for_kw, .if_kw, .while_kw, .@"return" => return,
                 else => self.advance(),
             }
         }

@@ -3,7 +3,7 @@ fun add(a, b) {
   return a + b;
 }
 
-print add(1, 2); // 3
+print(add(1, 2)); // 3
 
 fun makeAdder(a) {
   fun add(b) {
@@ -14,4 +14,4 @@ fun makeAdder(a) {
 }
 
 var addTwo = makeAdder(2);
-print addTwo(3); // 5
+print(addTwo(3)); // 5
