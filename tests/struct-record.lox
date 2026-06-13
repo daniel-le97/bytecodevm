@@ -1,0 +1,11 @@
+// Record smoke test for zox — records + module functions
+var foo = { v: 3 };
+
+fun getV(obj) {
+  return obj.v;
+}
+
+print(getV(foo)); // 3
+
+foo.v = 5;
+print(getV(foo)); // 5

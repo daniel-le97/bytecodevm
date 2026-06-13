@@ -64,14 +64,10 @@ pub const OpCode = enum(u8) {
     closure, //        R_dst, cx  (+ upvalue data follows)
 
     // ── Objects ──
-    class, //          R_dst, cx
+    record_create, //  R_dst — create empty record
     get_property, //   R_dst, R_inst, cx
     set_property, //   R_inst, cx, R_src
-    method, //         R_class, cx, R_method
     invoke, //         R_dst, R_inst, cx, argc
-    inherit, //        R_subclass, R_superclass
-    get_super, //      R_dst, cx
-    super_invoke, //   R_dst, R_inst, cx, argc
 
     // ── I/O and modules ──
     import_module, //  path_cx, name_cx
@@ -178,14 +174,10 @@ pub const Chunk = struct {
             .call => self.reg2("CALL", offset),
             .call_self => self.reg2("CALL_SELF", offset),
             .closure => self.rconst("CLOSURE", offset),
-            .class => self.rconst("CLASS", offset),
+            .record_create => self.reg("RECORD", offset, 1),
             .get_property => self.rconst2("GET_PROPERTY", offset),
             .set_property => self.rconst("SET_PROPERTY", offset),
-            .method => self.reg3("METHOD", offset),
             .invoke => self.reg2const("INVOKE", offset),
-            .inherit => self.reg2("INHERIT", offset),
-            .get_super => self.rconst("GET_SUPER", offset),
-            .super_invoke => self.reg2const("SUPER_INVOKE", offset),
             .import_module => self.reg2("IMPORT", offset),
 
             .@"return" => self.reg("RETURN", offset, 1),

@@ -8,9 +8,7 @@ const Obj = @import("value.zig").Obj;
 const ObjFunction = @import("value.zig").ObjFunction;
 const ObjClosure = @import("value.zig").ObjClosure;
 const ObjUpvalue = @import("value.zig").ObjUpvalue;
-const ObjClass = @import("value.zig").ObjClass;
-const ObjInstance = @import("value.zig").ObjInstance;
-const ObjBoundMethod = @import("value.zig").ObjBoundMethod;
+const ObjRecord = @import("value.zig").ObjRecord;
 const ObjNative = @import("value.zig").ObjNative;
 const ObjModule = @import("value.zig").ObjModule;
 const ObjProcess = @import("value.zig").ObjProcess;
@@ -449,16 +447,12 @@ pub const VM = struct {
                     }
                     self.registers[reg_base + dst] = .{ .obj = &closure.obj };
                 },
-                .class => {
+                .record_create => {
                     const dst = code[ip];
                     ip += 1;
-                    const ci = code[ip];
-                    ip += 1;
-                    const name = constants[ci];
-                    if (name != .string) return error.OperandsMustBeStrings;
-                    const class_obj = try self.allocObject(ObjClass);
-                    class_obj.* = ObjClass.init(self.allocator, name.string, null);
-                    self.registers[reg_base + dst] = .{ .obj = &class_obj.obj };
+                    const record = try self.allocObject(ObjRecord);
+                    record.* = ObjRecord.init(self.allocator);
+                    self.registers[reg_base + dst] = .{ .obj = &record.obj };
                 },
                 .get_property => {
                     const dst = code[ip];
@@ -471,19 +465,17 @@ pub const VM = struct {
                     if (name != .string) return error.OperandsMustBeStrings;
                     const target = self.registers[reg_base + inst_reg];
                     if (target != .obj) return error.OnlyInstancesHaveProperties;
-                    if (target.obj.obj_type == .instance) {
-                        const inst: *ObjInstance = @ptrCast(target.obj);
-                        if (inst.fields.get(name.string)) |value| {
-                            self.registers[reg_base + dst] = value;
-                        } else if (inst.class_def.findMethod(name.string)) |method| {
-                            const bound = try self.allocObject(ObjBoundMethod);
-                            bound.* = .{ .obj = .{ .obj_type = .bound_method, .next = null }, .receiver = target, .method = @ptrCast(method.obj) };
-                            self.registers[reg_base + dst] = .{ .obj = &bound.obj };
-                        } else return error.UndefinedProperty;
-                    } else if (target.obj.obj_type == .module) {
-                        const mod: *ObjModule = @ptrCast(target.obj);
-                        if (mod.exports.get(name.string)) |value| self.registers[reg_base + dst] = value else return error.UndefinedProperty;
-                    } else return error.OnlyInstancesHaveProperties;
+                    switch (target.obj.obj_type) {
+                        .record => {
+                            const rec: *ObjRecord = @ptrCast(target.obj);
+                            self.registers[reg_base + dst] = rec.fields.get(name.string) orelse return error.UndefinedProperty;
+                        },
+                        .module => {
+                            const mod: *ObjModule = @ptrCast(target.obj);
+                            self.registers[reg_base + dst] = mod.exports.get(name.string) orelse return error.UndefinedProperty;
+                        },
+                        else => return error.OnlyInstancesHaveProperties,
+                    }
                 },
                 .set_property => {
                     const inst_reg = code[ip];
@@ -493,27 +485,12 @@ pub const VM = struct {
                     const src = code[ip];
                     ip += 1;
                     const target = self.registers[reg_base + inst_reg];
-                    if (target != .obj or target.obj.obj_type != .instance) return error.OnlyInstancesHaveProperties;
+                    if (target != .obj or target.obj.obj_type != .record) return error.OnlyInstancesHaveProperties;
                     const name = constants[ci];
                     if (name != .string) return error.OperandsMustBeStrings;
-                    const inst: *ObjInstance = @ptrCast(target.obj);
-                    try inst.fields.put(name.string, self.registers[reg_base + src]);
+                    const rec: *ObjRecord = @ptrCast(target.obj);
+                    try rec.fields.put(name.string, self.registers[reg_base + src]);
                     self.registers[reg_base + inst_reg] = self.registers[reg_base + src];
-                },
-                .method => {
-                    const class_reg = code[ip];
-                    ip += 1;
-                    const ci = code[ip];
-                    ip += 1;
-                    const method_reg = code[ip];
-                    ip += 1;
-                    const name = constants[ci];
-                    if (name != .string) return error.OperandsMustBeStrings;
-                    const method_val = self.registers[reg_base + method_reg];
-                    if (method_val != .obj) return error.RuntimeError;
-                    var closure = try ObjClosure.init(self.allocator, @ptrCast(method_val.obj));
-                    const class_def: *ObjClass = @ptrCast(self.registers[reg_base + class_reg].obj);
-                    try class_def.methods.put(name.string, .{ .obj = &closure.obj });
                 },
                 .invoke => {
                     const r_dst = code[ip];
@@ -527,68 +504,15 @@ pub const VM = struct {
                     const name = constants[ci];
                     if (name != .string) return error.OperandsMustBeStrings;
                     const receiver = self.registers[reg_base + r_inst];
-                    if (receiver != .obj or receiver.obj.obj_type != .instance) return error.OnlyInstancesHaveMethods;
-                    const instance: *ObjInstance = @ptrCast(receiver.obj);
+                    if (receiver != .obj or receiver.obj.obj_type != .record) return error.OnlyInstancesHaveProperties;
+                    const rec: *ObjRecord = @ptrCast(receiver.obj);
+                    const method_val = rec.fields.get(name.string) orelse return error.UndefinedProperty;
+                    if (method_val != .obj) return error.RuntimeError;
                     frame.ip = ip;
-                    if (instance.fields.get(name.string)) |value| {
-                        self.registers[reg_base + r_inst] = value;
-                        if (!self.callValue(reg_base + r_dst, reg_base + r_inst, arg_count)) return .runtime_error;
-                    } else {
-                        if (!self.invokeFromClass(instance.class_def, name.string, reg_base + r_dst, reg_base + r_inst, arg_count)) return .runtime_error;
-                    }
-                    if (self.yield_requested) {
-                        self.yield_requested = false;
-                        frame = &self.frames[self.frame_count - 1];
-                        frame.ip = ip;
-                        return .yield;
-                    }
-                    frame = &self.frames[self.frame_count - 1];
-                    ip = frame.ip;
-                    code = frame.code;
-                    constants = frame.constants;
-                    reg_base = frame.reg_base;
-                },
-                .inherit => {
-                    const sub_reg = code[ip];
-                    ip += 1;
-                    const sup_reg = code[ip];
-                    ip += 1;
-                    const sv = self.registers[reg_base + sub_reg];
-                    const spv = self.registers[reg_base + sup_reg];
-                    if (sv != .obj or sv.obj.obj_type != .class) return error.RuntimeError;
-                    if (spv != .obj or spv.obj.obj_type != .class) return error.SuperclassMustBeClass;
-                    (@as(*ObjClass, @ptrCast(sv.obj))).superclass = @ptrCast(spv.obj);
-                },
-                .get_super => {
-                    const dst = code[ip];
-                    ip += 1;
-                    const ci = code[ip];
-                    ip += 1;
-                    const name = constants[ci];
-                    if (name != .string) return error.OperandsMustBeStrings;
-                    const instance = self.registers[reg_base];
-                    if (instance != .obj or instance.obj.obj_type != .instance) return error.RuntimeError;
-                    const inst: *ObjInstance = @ptrCast(instance.obj);
-                    const superclass = inst.class_def.superclass orelse return error.RuntimeError;
-                    if (!self.bindMethod(superclass, name.string, reg_base + dst)) return .runtime_error;
-                },
-                .super_invoke => {
-                    const r_dst = code[ip];
-                    ip += 1;
-                    const r_inst = code[ip];
-                    ip += 1;
-                    const ci = code[ip];
-                    ip += 1;
-                    const arg_count = code[ip];
-                    ip += 1;
-                    const name = constants[ci];
-                    if (name != .string) return error.OperandsMustBeStrings;
-                    const instance = self.registers[reg_base + r_inst];
-                    if (instance != .obj or instance.obj.obj_type != .instance) return error.RuntimeError;
-                    const inst: *ObjInstance = @ptrCast(instance.obj);
-                    const superclass = inst.class_def.superclass orelse return error.RuntimeError;
-                    frame.ip = ip;
-                    if (!self.invokeFromClass(superclass, name.string, reg_base + r_dst, reg_base + r_inst, arg_count)) return .runtime_error;
+                    // Instance is at R0 (reg_base + r_inst), args at R1..RN
+                    // Call the method closure with instance as this
+                    const closure: *ObjClosure = @ptrCast(method_val.obj);
+                    if (!self.call(closure, reg_base + r_dst, r_inst, arg_count)) return .runtime_error;
                     if (self.yield_requested) {
                         self.yield_requested = false;
                         frame = &self.frames[self.frame_count - 1];
@@ -670,26 +594,9 @@ pub const VM = struct {
                     self.registers[r_dst] = native_fn.function(self, args);
                     return true;
                 },
-                .class => {
-                    const class_def: *ObjClass = @ptrCast(callee.obj);
-                    const instance = self.allocObject(ObjInstance) catch return false;
-                    instance.* = ObjInstance.init(self.allocator, class_def);
-                    self.registers[r_callee] = .{ .obj = &instance.obj };
-                    if (class_def.methods.get("init")) |init_method| {
-                        self.registers[r_callee] = init_method;
-                        if (!self.callValue(r_dst, r_callee, arg_count)) return false;
-                        self.frames[self.frame_count - 1].is_initializer = true;
-                        return true;
-                    } else {
-                        if (arg_count != 0) return false;
-                        self.registers[r_dst] = self.registers[r_callee];
-                        return true;
-                    }
-                },
-                .bound_method => {
-                    const bound: *ObjBoundMethod = @ptrCast(callee.obj);
-                    self.registers[r_callee] = bound.receiver;
-                    return self.call(bound.method, r_dst, r_callee, arg_count);
+                .record => {
+                    // Calling a record doesn't make sense
+                    return false;
                 },
                 else => return false,
             }
@@ -710,20 +617,6 @@ pub const VM = struct {
         frame.is_initializer = false;
         frame.code = closure.func.chunk.code.items;
         frame.constants = closure.func.chunk.constants.items;
-        return true;
-    }
-
-    fn invokeFromClass(self: *VM, class_def: *ObjClass, name: []const u8, r_dst: usize, r_callee: usize, arg_count: u8) bool {
-        const method_val = class_def.findMethod(name) orelse return false;
-        self.registers[r_callee] = method_val;
-        return self.callValue(r_dst, r_callee, arg_count);
-    }
-
-    fn bindMethod(self: *VM, class_def: *ObjClass, name: []const u8, r_dst: usize) bool {
-        const method_value = class_def.findMethod(name) orelse return false;
-        const bound = self.allocObject(ObjBoundMethod) catch return false;
-        bound.* = .{ .obj = .{ .obj_type = .bound_method, .next = null }, .receiver = self.registers[r_dst], .method = @ptrCast(method_value.obj) };
-        self.registers[r_dst] = .{ .obj = &bound.obj };
         return true;
     }
 
@@ -773,18 +666,10 @@ pub const VM = struct {
             .upvalue => {
                 self.allocator.destroy(@as(*ObjUpvalue, @ptrCast(obj)));
             },
-            .class => {
-                const c: *ObjClass = @fieldParentPtr("obj", obj);
-                c.deinit();
-                self.allocator.destroy(c);
-            },
-            .instance => {
-                const i: *ObjInstance = @fieldParentPtr("obj", obj);
-                i.deinit();
-                self.allocator.destroy(i);
-            },
-            .bound_method => {
-                self.allocator.destroy(@as(*ObjBoundMethod, @ptrCast(obj)));
+            .record => {
+                const r: *ObjRecord = @fieldParentPtr("obj", obj);
+                r.deinit();
+                self.allocator.destroy(r);
             },
             .native => {
                 self.allocator.destroy(@as(*ObjNative, @ptrCast(obj)));
@@ -812,9 +697,7 @@ pub const VM = struct {
                 switch (obj.obj_type) {
                     .function => std.debug.print("<fn {s}>\n", .{@as(*ObjFunction, @ptrCast(obj)).name}),
                     .closure => std.debug.print("<closure {s}>\n", .{@as(*ObjClosure, @ptrCast(obj)).func.name}),
-                    .class => std.debug.print("<class {s}>\n", .{@as(*ObjClass, @ptrCast(obj)).name}),
-                    .instance => std.debug.print("<instance {s}>\n", .{@as(*ObjInstance, @ptrCast(obj)).class_def.name}),
-                    .bound_method => std.debug.print("<method {s}>\n", .{@as(*ObjBoundMethod, @ptrCast(obj)).method.func.name}),
+                    .record => std.debug.print("<record>\n", .{}),
                     .native => std.debug.print("<native fn>\n", .{}),
                     .module => std.debug.print("<module>\n", .{}),
                     .process => std.debug.print("<process {d}>\n", .{@as(*ObjProcess, @ptrCast(obj)).id}),
@@ -940,8 +823,7 @@ pub const VM = struct {
                 error.OperandsMustBeStrings => "operands must be strings",
                 error.UndefinedVariable => "undefined variable",
                 error.OnlyInstancesHaveProperties => "only instances have properties",
-                error.OnlyInstancesHaveMethods => "only instances have methods",
-                error.SuperclassMustBeClass => "superclass must be a class",
+                // unused: OnlyInstancesHaveMethods, SuperclassMustBeClass
                 error.UndefinedProperty => "undefined property",
                 error.TryFailed => "try failed",
                 else => "unknown error",

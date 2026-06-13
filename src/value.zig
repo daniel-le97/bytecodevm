@@ -56,9 +56,7 @@ pub const ObjType = enum {
     function,
     closure,
     upvalue,
-    class,
-    instance,
-    bound_method,
+    record,
     native,
     module,
     process,
@@ -79,18 +77,7 @@ pub const Obj = struct {
                 try writer.print("<closure {s}>", .{closure.func.name});
             },
             .upvalue => try writer.writeAll("<upvalue>"),
-            .class => {
-                const class_def: *ObjClass = @fieldParentPtr("obj", self);
-                try writer.print("<class {s}>", .{class_def.name});
-            },
-            .instance => {
-                const instance: *ObjInstance = @fieldParentPtr("obj", self);
-                try writer.print("<instance {s}>", .{instance.class_def.name});
-            },
-            .bound_method => {
-                const bound: *ObjBoundMethod = @fieldParentPtr("obj", self);
-                try writer.print("<method {s}>", .{bound.method.func.name});
-            },
+            .record => try writer.writeAll("<record>"),
             .native => try writer.writeAll("<native fn>"),
             .module => try writer.writeAll("<module>"),
             .process => {
@@ -161,54 +148,20 @@ pub const ObjUpvalue = struct {
     }
 };
 
-pub const ObjClass = struct {
+pub const ObjRecord = struct {
     obj: Obj,
-    name: []const u8,
-    methods: std.StringHashMap(Value),
-    superclass: ?*ObjClass,
-
-    pub fn init(allocator: std.mem.Allocator, name: []const u8, superclass: ?*ObjClass) ObjClass {
-        return .{
-            .obj = .{ .obj_type = .class, .next = null },
-            .name = name,
-            .methods = std.StringHashMap(Value).init(allocator),
-            .superclass = superclass,
-        };
-    }
-
-    pub fn findMethod(self: *ObjClass, name: []const u8) ?Value {
-        if (self.methods.get(name)) |method| return method;
-        if (self.superclass) |sc| return sc.findMethod(name);
-        return null;
-    }
-
-    pub fn deinit(self: *ObjClass) void {
-        self.methods.deinit();
-    }
-};
-
-pub const ObjInstance = struct {
-    obj: Obj,
-    class_def: *ObjClass,
     fields: std.StringHashMap(Value),
 
-    pub fn init(allocator: std.mem.Allocator, class_def: *ObjClass) ObjInstance {
+    pub fn init(allocator: std.mem.Allocator) ObjRecord {
         return .{
-            .obj = .{ .obj_type = .instance, .next = null },
-            .class_def = class_def,
+            .obj = .{ .obj_type = .record, .next = null },
             .fields = std.StringHashMap(Value).init(allocator),
         };
     }
 
-    pub fn deinit(self: *ObjInstance) void {
+    pub fn deinit(self: *ObjRecord) void {
         self.fields.deinit();
     }
-};
-
-pub const ObjBoundMethod = struct {
-    obj: Obj,
-    receiver: Value,
-    method: *ObjClosure,
 };
 
 pub const ObjNative = struct {

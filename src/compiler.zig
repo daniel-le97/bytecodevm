@@ -115,7 +115,6 @@ pub const Compiler = struct {
     fn declaration(self: *Compiler) void {
         if (self.match(&[_]TokenType{.import_kw})) return self.importDeclaration();
         if (self.match(&[_]TokenType{.module_kw})) return self.moduleDeclaration();
-        if (self.match(&[_]TokenType{.class})) return self.classDeclaration();
         if (self.match(&[_]TokenType{.fun})) return self.funDeclaration();
         if (self.match(&[_]TokenType{.@"var"})) return self.varDeclaration();
         self.statement();
@@ -132,40 +131,6 @@ pub const Compiler = struct {
         const r = self.allocReg();
         self.emit2(@intFromEnum(OpCode.load_nil), r);
         self.emit3(@intFromEnum(OpCode.define_global), self.identifierConstant(name_token), r);
-    }
-
-    fn classDeclaration(self: *Compiler) void {
-        const name = self.consumeIdentifier("Expect class name.") catch return;
-        const name_cx = self.identifierConstant(name);
-        const r_class = self.allocReg();
-        self.emit3(@intFromEnum(OpCode.class), r_class, name_cx);
-
-        if (self.match(&[_]TokenType{.less})) {
-            const super_name = self.consumeIdentifier("Expect superclass name.") catch return;
-            const r_super = self.emitNamedVar(super_name);
-            self.emit3(@intFromEnum(OpCode.inherit), r_class, r_super);
-            self.consume(.left_brace, "Expect '{' before class body.") catch return;
-        } else {
-            self.consume(.left_brace, "Expect '{' before class body.") catch return;
-        }
-
-        while (!self.check(.right_brace) and !self.check(.eof)) {
-            const method_name = self.consumeIdentifier("Expect method name.") catch return;
-            const method_cx = self.identifierConstant(method_name);
-            const is_init = std.mem.eql(u8, method_name.lexeme, "init");
-            const ft: FunctionType = if (is_init) .initializer else .method;
-            self.compileMethod(ft);
-            const r_method = self.allocReg();
-            self.emit4(@intFromEnum(OpCode.method), r_class, method_cx, r_method);
-        }
-        self.consume(.right_brace, "Expect '}' after class body.") catch return;
-
-        self.emit3(@intFromEnum(OpCode.define_global), name_cx, r_class);
-    }
-
-    fn compileMethod(self: *Compiler, func_type: FunctionType) void {
-        _ = self;
-        _ = func_type;
     }
 
     fn funDeclaration(self: *Compiler) void {
@@ -742,6 +707,25 @@ pub const Compiler = struct {
             self.emit2(@intFromEnum(OpCode.load_false), r);
             return r;
         }
+        if (self.match(&[_]TokenType{.left_brace})) {
+            const r_record = self.target_reg orelse self.allocReg();
+            self.emit2(@intFromEnum(OpCode.record_create), r_record);
+            if (!self.check(.right_brace)) {
+                while (true) {
+                    const field = self.consumeIdentifier("Expect field name.") catch return r_record;
+                    self.consume(.colon, "Expect ':' after field name.") catch return r_record;
+                    const r_val = self.expression();
+                    const name_cx = self.identifierConstant(field);
+                    // set_property overwrites inst_reg with src value, so save a copy
+                    const r_temp = self.allocReg();
+                    self.emit3(@intFromEnum(OpCode.move), r_temp, r_record);
+                    self.emit4(@intFromEnum(OpCode.set_property), r_temp, name_cx, r_val);
+                    if (!self.match(&[_]TokenType{.comma})) break;
+                }
+            }
+            self.consume(.right_brace, "Expect '}' after record literal.") catch return r_record;
+            return r_record;
+        }
         if (self.match(&[_]TokenType{.number})) {
             const r = self.target_reg orelse self.allocReg();
             const val = std.fmt.parseFloat(f64, self.previous.lexeme) catch {
@@ -775,31 +759,6 @@ pub const Compiler = struct {
             const r = self.expression();
             self.consume(.right_paren, "Expect ')' after expression.") catch return r;
             return r;
-        }
-        if (self.match(&[_]TokenType{.super})) {
-            self.consume(.dot, "Expect '.' after 'super'.") catch return 0;
-            const super_method = self.consumeIdentifier("Expect superclass method name.") catch return 0;
-            const method_cx = self.identifierConstant(super_method);
-            if (self.match(&[_]TokenType{.left_paren})) {
-                var arg_count: u8 = 0;
-                if (!self.check(.right_paren)) {
-                    while (true) {
-                        const arg_reg = 1 + arg_count;
-                        const r_expr = self.expression();
-                        if (r_expr != arg_reg) self.emit3(@intFromEnum(OpCode.move), arg_reg, r_expr);
-                        arg_count += 1;
-                        if (!self.match(&[_]TokenType{.comma})) break;
-                    }
-                }
-                self.consume(.right_paren, "Expect ')' after arguments.") catch return 0;
-                const r_dst = self.allocReg();
-                self.emit5(@intFromEnum(OpCode.super_invoke), r_dst, 0, method_cx, arg_count);
-                return r_dst;
-            } else {
-                const r_dst = self.allocReg();
-                self.emit3(@intFromEnum(OpCode.get_super), r_dst, method_cx);
-                return r_dst;
-            }
         }
         self.errorAtCurrent("Expect expression.");
         return 0;
@@ -1059,7 +1018,7 @@ pub const Compiler = struct {
         while (self.current.type != .eof) {
             if (self.previous.type == .semicolon) return;
             switch (self.current.type) {
-                .class, .fun, .@"var", .for_kw, .if_kw, .while_kw, .@"return" => return,
+                .fun, .@"var", .for_kw, .if_kw, .while_kw, .@"return" => return,
                 else => self.advance(),
             }
         }

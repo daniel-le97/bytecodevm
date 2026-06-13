@@ -103,27 +103,12 @@ const Parser = struct {
     }
 
     fn declaration(self: *Parser) anyerror!void {
-        if (self.match(.class)) return self.classDeclaration();
         if (self.match(.fun)) return self.functionDeclaration();
         if (self.match(.import_kw)) return self.importDeclaration();
         if (self.match(.module_kw)) return self.moduleDeclaration();
         if (self.match(.@"var")) return self.varDeclaration();
 
         return self.statement();
-    }
-
-    fn classDeclaration(self: *Parser) anyerror!void {
-        try self.consume(.identifier, "Expect class name.");
-        if (self.match(.less)) {
-            try self.consume(.identifier, "Expect superclass name after '<'.");
-        }
-
-        try self.consume(.left_brace, "Expect '{' before class body.");
-        while (!self.check(.right_brace) and !self.check(.eof)) {
-            try self.consume(.identifier, "Expect method name.");
-            try self.functionTail("method");
-        }
-        try self.consume(.right_brace, "Expect '}' after class body.");
     }
 
     fn functionDeclaration(self: *Parser) anyerror!void {
@@ -298,6 +283,18 @@ const Parser = struct {
         try self.call();
     }
 
+    fn recordLiteral(self: *Parser) anyerror!void {
+        if (!self.check(.right_brace)) {
+            while (true) {
+                try self.consume(.identifier, "Expect field name.");
+                try self.consume(.colon, "Expect ':' after field name.");
+                try self.expression();
+                if (!self.match(.comma)) break;
+            }
+        }
+        try self.consume(.right_brace, "Expect '}' after record.");
+    }
+
     fn call(self: *Parser) anyerror!void {
         try self.primary();
 
@@ -325,10 +322,8 @@ const Parser = struct {
     fn primary(self: *Parser) anyerror!void {
         if (self.matchAny(&.{ .false_kw, .true_kw, .nil, .number, .string, .identifier, .this })) return;
 
-        if (self.match(.super)) {
-            try self.consume(.dot, "Expect '.' after super.");
-            try self.consume(.identifier, "Expect superclass method name.");
-            return;
+        if (self.match(.left_brace)) {
+            return self.recordLiteral();
         }
 
         if (self.match(.left_paren)) {

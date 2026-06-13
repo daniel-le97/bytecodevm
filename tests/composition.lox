@@ -1,0 +1,31 @@
+// Composition smoke test for zox — records + delegation instead of inheritance
+
+// Base component
+fun makeA(v) {
+  return { v: v };
+}
+
+fun aValue(a) {
+  return a.v;
+}
+
+fun aLabel(a) {
+  return "A";
+}
+
+// B composes A instead of inheriting from it
+fun makeB(v) {
+  return { a: makeA(v + 1) };
+}
+
+fun bValue(b) {
+  return aValue(b.a);    // explicit delegation
+}
+
+fun bLabel(b) {
+  return aLabel(b.a) + "B";
+}
+
+var b = makeB(2);
+print(bValue(b));  // 3
+print(bLabel(b));  // AB
