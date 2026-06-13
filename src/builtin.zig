@@ -3,6 +3,9 @@ const std = @import("std");
 const xev = @import("xev");
 const Value = @import("value.zig").Value;
 const ObjClosure = @import("value.zig").ObjClosure;
+const ObjString = @import("value.zig").ObjString;
+const ObjArray = @import("value.zig").ObjArray;
+const ObjRecord = @import("value.zig").ObjRecord;
 const ProcessStatus = @import("value.zig").ProcessStatus;
 const RestartPolicy = @import("value.zig").RestartPolicy;
 const VM = @import("vm.zig").VM;
@@ -30,6 +33,7 @@ pub fn register(vm: *VM) !void {
     try vm.defineNative("tcpWrite", tcpWriteNative);
     try vm.defineNative("tcpClose", tcpCloseNative);
     try vm.defineNative("print", printNative);
+    try vm.defineNative("len", lenNative);
 }
 
 /// Heap-allocated context for a libxev timer callback.
@@ -42,6 +46,35 @@ const SleepContext = struct {
 
 fn printNative(vm: *VM, args: []const Value) Value {
     if (args.len > 0) vm.printValue(args[0]);
+    return .nil;
+}
+
+/// len(value) — returns the length of an array, record, or string.
+fn lenNative(vm: *VM, args: []const Value) Value {
+    _ = vm;
+    if (args.len < 1) return .nil;
+    const v = args[0];
+    if (v == .string) return .{ .number = @as(f64, @floatFromInt(v.string.len)) };
+    if (v == .obj) {
+        switch (v.obj.obj_type) {
+            .string => {
+                const s = ObjString.cast(v.obj);
+                return .{ .number = @as(f64, @floatFromInt(s.chars.len)) };
+            },
+            .array => {
+                const arr: *ObjArray = @ptrCast(v.obj);
+                return .{ .number = @as(f64, @floatFromInt(arr.items.items.len)) };
+            },
+            .record => {
+                const rec: *ObjRecord = @ptrCast(v.obj);
+                var count: f64 = 0;
+                var iter = rec.fields.iterator();
+                while (iter.next()) |_| count += 1;
+                return .{ .number = count };
+            },
+            else => {},
+        }
+    }
     return .nil;
 }
 
@@ -262,7 +295,7 @@ fn abortNative(vm: *VM, args: []const Value) Value {
 fn isErrorNative(vm: *VM, args: []const Value) Value {
     _ = vm;
     if (args.len < 1) return .{ .boolean = false };
-    return .{ .boolean = args[0] == .string };
+    return .{ .boolean = args[0].getString() != null };
 }
 
 // ─────────────────────────────────────
@@ -273,7 +306,7 @@ fn isErrorNative(vm: *VM, args: []const Value) Value {
 /// Supported flags: "trap_exit" — when true, exit signals become messages instead of crashing.
 fn processFlagNative(vm: *VM, args: []const Value) Value {
     if (args.len < 1) return .nil;
-    const flag = if (args[0] == .string) args[0].string else return .nil;
+    const flag = args[0].getString() orelse return .nil;
 
     if (currentProcess(vm)) |info| {
         if (std.mem.eql(u8, flag, "trap_exit")) {
@@ -338,15 +371,16 @@ fn superviseOptNative(vm: *VM, args: []const Value) Value {
         var policy = RestartPolicy.permanent;
         var max_restarts: u8 = 3;
 
-        if (args.len > 1 and args[1] == .string) {
-            const opts = args[1].string;
-            if (std.mem.eql(u8, opts, "temporary")) policy = .temporary;
-            if (std.mem.eql(u8, opts, "transient")) policy = .transient;
+        if (args.len > 1) {
+            if (args[1].getString()) |opts| {
+                if (std.mem.eql(u8, opts, "temporary")) policy = .temporary;
+                if (std.mem.eql(u8, opts, "transient")) policy = .transient;
 
-            // Parse max=N prefix
-            if (std.mem.startsWith(u8, opts, "max=")) {
-                const num_str = opts[4..];
-                max_restarts = std.fmt.parseInt(u8, num_str, 10) catch 3;
+                // Parse max=N prefix
+                if (std.mem.startsWith(u8, opts, "max=")) {
+                    const num_str = opts[4..];
+                    max_restarts = std.fmt.parseInt(u8, num_str, 10) catch 3;
+                }
             }
         }
 
@@ -535,8 +569,8 @@ fn connectCb(ud: ?*ConnectCtx, _: *xev.Loop, _: *xev.Completion, _: xev.TCP, r: 
 
 /// tcpConnect(host, port) → nil (result delivered via receive())
 fn tcpConnectNative(vm: *VM, args: []const Value) Value {
-    if (args.len < 2 or args[0] != .string or args[1] != .number) return .nil;
-    const host = args[0].string;
+    if (args.len < 2 or args[1] != .number) return .nil;
+    const host = args[0].getString() orelse return .nil;
     const port = @as(u16, @intFromFloat(args[1].number));
     const root = rootVm(vm);
     const ip = std.Io.net.IpAddress.parse(host, port) catch return .nil;
@@ -575,7 +609,12 @@ fn readCb(ud: ?*ReadCtx, _: *xev.Loop, _: *xev.Completion, _: xev.TCP, _: xev.Re
     const n = r catch 0;
     const result = if (n > 0) blk: {
         const data = ctx.root.allocator.dupe(u8, ctx.buf[0..n]) catch break :blk .nil;
-        break :blk Value{ .string = data };
+        const obj_str = ctx.root.allocator.create(ObjString) catch break :blk .nil;
+        obj_str.* = .{ .obj = .{ .obj_type = .string, .next = null }, .chars = data };
+        // Manually link into objects list (can't use allocObject from callback)
+        obj_str.obj.next = ctx.root.objects;
+        ctx.root.objects = &obj_str.obj;
+        break :blk Value{ .obj = &obj_str.obj };
     } else .nil;
     wakeProcessWithResult(ctx.root, ctx.pid, result);
     ctx.root.allocator.destroy(ctx);
@@ -631,7 +670,7 @@ fn tcpWriteNative(vm: *VM, args: []const Value) Value {
     const root = rootVm(vm);
     if (h - 1 >= root.tcp_connections.items.len) return .nil;
     const conn = root.tcp_connections.items[h - 1];
-    const data = if (args[1] == .string) args[1].string else return .{ .boolean = false };
+    const data = args[1].getString() orelse return .{ .boolean = false };
 
     if (currentProcess(vm)) |info| {
         const ctx = root.allocator.create(WriteCtx) catch return .nil;

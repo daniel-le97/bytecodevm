@@ -1,0 +1,54 @@
+// Array smoke test for zox
+
+// Empty array
+var a = [];
+print(a); // <array>
+
+// Array with numbers
+var nums = [1, 2, 3];
+print(nums[0]); // 1
+print(nums[1]); // 2
+print(nums[2]); // 3
+
+// Array index mutation
+nums[1] = 99;
+print(nums[1]); // 99
+
+// Array with mixed types
+var mixed = [1, "hello", true];
+print(mixed[0]); // 1
+print(mixed[1]); // hello
+print(mixed[2]); // true
+
+// Nested arrays
+var nested = [[1, 2], [3, 4]];
+print(nested[0][0]); // 1
+print(nested[0][1]); // 2
+print(nested[1][0]); // 3
+print(nested[1][1]); // 4
+
+// Nested array mutation
+nested[1][0] = 99;
+print(nested[1][0]); // 99
+
+// Array returned from function
+fun makeArray() {
+  return [10, 20];
+}
+var arr2 = makeArray();
+print(arr2[0]); // 10
+print(arr2[1]); // 20
+
+// Array iteration with for loop + len()
+var sum = 0;
+var items = [1, 2, 3, 4, 5];
+for (var i = 0; i < len(items); i = i + 1) {
+  sum = sum + items[i];
+}
+print(sum); // 15
+
+// len() on array
+print(len(nums)); // 3
+
+// len() on empty array
+print(len(a)); // 0

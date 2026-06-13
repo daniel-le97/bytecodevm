@@ -1,0 +1,52 @@
+// Record smoke test for zox
+
+// Empty record
+var e = {};
+print(e); // <record>
+
+// Record with fields
+var r = { x: 1, y: 2 };
+print(r.x); // 1
+print(r.y); // 2
+
+// Record property mutation
+r.x = 99;
+print(r.x); // 99
+
+// Record with string values
+var person = { name: "Alice", age: 30 };
+print(person.name); // Alice
+print(person.age); // 30
+
+// Nested records
+var nested = { inner: { a: 1, b: 2 } };
+print(nested.inner.a); // 1
+print(nested.inner.b); // 2
+
+// Nested record mutation
+nested.inner.a = 99;
+print(nested.inner.a); // 99
+
+// Record bracket access
+var obj = { key: "value" };
+print(obj["key"]); // value
+
+// Record bracket mutation
+obj["key"] = "newval";
+print(obj["key"]); // newval
+
+// Dynamic key via variable
+var k = "key";
+print(obj[k]); // newval
+
+// Record as function argument
+fun getField(rec, field) {
+  return rec[field];
+}
+print(getField(person, "name")); // Alice
+
+// len() on record
+print(len(person)); // 2
+
+// len() on empty record
+print(len(e)); // 0

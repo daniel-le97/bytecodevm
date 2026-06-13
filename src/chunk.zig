@@ -68,6 +68,11 @@ pub const OpCode = enum(u8) {
     get_property, //   R_dst, R_inst, cx
     set_property, //   R_inst, cx, R_src
     invoke, //         R_dst, R_inst, cx, argc
+    array_create, //   R_dst — create empty array
+    array_append, //   R_arr, R_src — append value to array
+    index_load, //     R_dst, R_obj, R_idx — obj[idx]
+    index_store, //    R_obj, R_idx, R_src — obj[idx] = val
+    array_len, //      R_dst, R_arr — length of array
 
     // ── I/O and modules ──
     import_module, //  path_cx, name_cx
@@ -178,6 +183,11 @@ pub const Chunk = struct {
             .get_property => self.rconst2("GET_PROPERTY", offset),
             .set_property => self.rconst("SET_PROPERTY", offset),
             .invoke => self.reg2const("INVOKE", offset),
+            .array_create => self.reg("ARRAY", offset, 1),
+            .array_append => self.reg2("ARR_APPEND", offset),
+            .index_load => self.reg3("IDX_LOAD", offset),
+            .index_store => self.reg3("IDX_STORE", offset),
+            .array_len => self.reg2("ARR_LEN", offset),
             .import_module => self.reg2("IMPORT", offset),
 
             .@"return" => self.reg("RETURN", offset, 1),
@@ -193,11 +203,6 @@ pub const Chunk = struct {
         }
         // n == 2: two byte operands
         std.debug.print("{s:16} R{} R{}\n", .{ name, self.code.items[offset + 1], self.code.items[offset + 2] });
-        return offset + 3;
-    }
-
-    fn reg2(self: *const Chunk, name: []const u8, offset: usize) usize {
-        std.debug.print("{s:16} R{}, R{}\n", .{ name, self.code.items[offset + 1], self.code.items[offset + 2] });
         return offset + 3;
     }
 

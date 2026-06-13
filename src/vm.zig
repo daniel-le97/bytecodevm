@@ -9,6 +9,9 @@ const ObjFunction = @import("value.zig").ObjFunction;
 const ObjClosure = @import("value.zig").ObjClosure;
 const ObjUpvalue = @import("value.zig").ObjUpvalue;
 const ObjRecord = @import("value.zig").ObjRecord;
+const ObjString = @import("value.zig").ObjString;
+const ObjArray = @import("value.zig").ObjArray;
+const gc = @import("gc.zig");
 const ObjNative = @import("value.zig").ObjNative;
 const ObjModule = @import("value.zig").ObjModule;
 const ObjProcess = @import("value.zig").ObjProcess;
@@ -51,6 +54,10 @@ pub const VM = struct {
     instruction_budget: u32 = 0, // 0 = unlimited
     yield_requested: bool = false,
     parent_vm: ?*VM = null, // set for sub-VMs so they can find their process entry
+
+    // ── Garbage collection (mark-sweep) ──
+    bytes_allocated: usize = 0,
+    gc_threshold: usize = 1024 * 1024,
 
     // ── libxev event loop for async I/O ──
     xev_loop: xev.Loop = undefined,
@@ -531,6 +538,85 @@ pub const VM = struct {
                     _ = code[ip];
                     ip += 1;
                 },
+                .array_create => {
+                    const dst = code[ip];
+                    ip += 1;
+                    const arr = try self.allocObject(ObjArray);
+                    arr.* = ObjArray.init();
+                    self.registers[reg_base + dst] = .{ .obj = &arr.obj };
+                },
+                .array_append => {
+                    const arr_reg = code[ip];
+                    ip += 1;
+                    const src = code[ip];
+                    ip += 1;
+                    const arr: *ObjArray = @ptrCast(self.registers[reg_base + arr_reg].obj);
+                    arr.items.append(self.allocator, self.registers[reg_base + src]) catch {};
+                },
+                .index_load => {
+                    const dst = code[ip];
+                    ip += 1;
+                    const obj_reg = code[ip];
+                    ip += 1;
+                    const idx_reg = code[ip];
+                    ip += 1;
+                    const obj_val = self.registers[reg_base + obj_reg];
+                    const idx_val = self.registers[reg_base + idx_reg];
+                    if (obj_val == .obj) switch (obj_val.obj.obj_type) {
+                        .record => {
+                            const key = idx_val.getString() orelse return error.OperandsMustBeStrings;
+                            const rec: *ObjRecord = @ptrCast(obj_val.obj);
+                            self.registers[reg_base + dst] = rec.fields.get(key) orelse .nil;
+                        },
+                        .array => {
+                            if (idx_val != .number) return error.OperandsMustBeNumbers;
+                            const i = @as(usize, @intFromFloat(idx_val.number));
+                            const arr: *ObjArray = @ptrCast(obj_val.obj);
+                            self.registers[reg_base + dst] = if (i < arr.items.items.len) arr.items.items[i] else .nil;
+                        },
+                        else => return error.OnlyInstancesHaveProperties,
+                    } else return error.OnlyInstancesHaveProperties;
+                },
+                .index_store => {
+                    const obj_reg = code[ip];
+                    ip += 1;
+                    const idx_reg = code[ip];
+                    ip += 1;
+                    const src = code[ip];
+                    ip += 1;
+                    const obj_val = self.registers[reg_base + obj_reg];
+                    const new_val = self.registers[reg_base + src];
+                    if (obj_val == .obj) switch (obj_val.obj.obj_type) {
+                        .record => {
+                            const key = self.registers[reg_base + idx_reg].getString() orelse return error.OperandsMustBeStrings;
+                            const rec: *ObjRecord = @ptrCast(obj_val.obj);
+                            try rec.fields.put(key, new_val);
+                            self.registers[reg_base + obj_reg] = new_val;
+                        },
+                        .array => {
+                            const i = @as(usize, @intFromFloat(self.registers[reg_base + idx_reg].number));
+                            const arr: *ObjArray = @ptrCast(obj_val.obj);
+                            if (i < arr.items.items.len) {
+                                arr.items.items[i] = new_val;
+                            } else return error.RuntimeError;
+                            self.registers[reg_base + obj_reg] = new_val;
+                        },
+                        else => return error.OnlyInstancesHaveProperties,
+                    } else return error.OnlyInstancesHaveProperties;
+                },
+                .array_len => {
+                    const dst = code[ip];
+                    ip += 1;
+                    const arr_reg = code[ip];
+                    ip += 1;
+                    const arr_val = self.registers[reg_base + arr_reg];
+                    if (arr_val == .obj and arr_val.obj.obj_type == .array) {
+                        const arr: *ObjArray = @ptrCast(arr_val.obj);
+                        self.registers[reg_base + dst] = .{ .number = @floatFromInt(arr.items.items.len) };
+                    } else {
+                        self.registers[reg_base + dst] = .nil;
+                    }
+                },
                 .try_abort => {
                     const src = code[ip];
                     ip += 1;
@@ -571,9 +657,15 @@ pub const VM = struct {
                 else => unreachable,
             };
         }
-        if (a == .string and b == .string and op == .add) {
-            const result = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ a.string, b.string });
-            return Value{ .string = result };
+        if (op == .add) {
+            const a_str = if (a == .string) a.string else if (a == .obj and a.obj.obj_type == .string) ObjString.cast(a.obj).chars else null;
+            const b_str = if (b == .string) b.string else if (b == .obj and b.obj.obj_type == .string) ObjString.cast(b.obj).chars else null;
+            if (a_str != null and b_str != null) {
+                const result = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ a_str.?, b_str.? });
+                const obj_str = try self.allocObject(ObjString);
+                obj_str.* = .{ .obj = .{ .obj_type = .string, .next = null }, .chars = result };
+                return Value{ .obj = &obj_str.obj };
+            }
         }
         return error.OperandsMustBeNumbers;
     }
@@ -645,6 +737,12 @@ pub const VM = struct {
     }
 
     fn allocObject(self: *VM, comptime T: type) !*T {
+        // Trigger GC if threshold exceeded
+        self.bytes_allocated += @sizeOf(T);
+        if (self.bytes_allocated > self.gc_threshold) {
+            gc.runGC(self);
+        }
+
         const ptr = try self.allocator.create(T);
         ptr.obj.next = self.objects;
         self.objects = &ptr.obj;
@@ -653,6 +751,11 @@ pub const VM = struct {
 
     fn freeObject(self: *VM, obj: *Obj) void {
         switch (obj.obj_type) {
+            .string => {
+                const s: *ObjString = @fieldParentPtr("obj", obj);
+                self.allocator.free(s.chars);
+                self.allocator.destroy(s);
+            },
             .function => {
                 const f: *ObjFunction = @fieldParentPtr("obj", obj);
                 f.deinit();
@@ -670,6 +773,11 @@ pub const VM = struct {
                 const r: *ObjRecord = @fieldParentPtr("obj", obj);
                 r.deinit();
                 self.allocator.destroy(r);
+            },
+            .array => {
+                const a: *ObjArray = @fieldParentPtr("obj", obj);
+                a.deinit(self.allocator);
+                self.allocator.destroy(a);
             },
             .native => {
                 self.allocator.destroy(@as(*ObjNative, @ptrCast(obj)));
@@ -695,9 +803,11 @@ pub const VM = struct {
             .string => |s| std.debug.print("{s}\n", .{s}),
             .obj => |obj| {
                 switch (obj.obj_type) {
+                    .string => std.debug.print("{s}\n", .{ObjString.cast(obj).chars}),
                     .function => std.debug.print("<fn {s}>\n", .{@as(*ObjFunction, @ptrCast(obj)).name}),
                     .closure => std.debug.print("<closure {s}>\n", .{@as(*ObjClosure, @ptrCast(obj)).func.name}),
                     .record => std.debug.print("<record>\n", .{}),
+                    .array => std.debug.print("<array>\n", .{}),
                     .native => std.debug.print("<native fn>\n", .{}),
                     .module => std.debug.print("<module>\n", .{}),
                     .process => std.debug.print("<process {d}>\n", .{@as(*ObjProcess, @ptrCast(obj)).id}),
@@ -869,7 +979,9 @@ pub const VM = struct {
             if (self.findProcess(linked_pid)) |link_info| {
                 if (link_info.obj.trap_exit) {
                     // Deliver exit signal as a message
-                    const exit_msg = Value{ .string = err_msg };
+                    const exit_str = self.allocObject(ObjString) catch break;
+                    exit_str.* = .{ .obj = .{ .obj_type = .string, .next = null }, .chars = self.allocator.dupe(u8, err_msg) catch break };
+                    const exit_msg = Value{ .obj = &exit_str.obj };
                     link_info.obj.mailbox.append(link_info.obj.allocator, exit_msg) catch {};
                     // Wake the linked process if blocked on receive
                     if (link_info.obj.status == .blocked_receive) {

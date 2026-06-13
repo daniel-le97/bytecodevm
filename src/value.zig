@@ -8,6 +8,8 @@ pub const MAX_UPVALUES = 256;
 pub const Value = union(enum) {
     number: f64,
     boolean: bool,
+    /// Heap-allocated string backed by ObjString (GC-tracked via .obj).
+    /// Source-code string literals also use .string but point into source buffer (immortal).
     string: []const u8,
     obj: *Obj,
     nil,
@@ -40,23 +42,44 @@ pub const Value = union(enum) {
     pub fn isEqual(self: Value, other: Value) bool {
         const left_tag = std.meta.activeTag(self);
         const right_tag = std.meta.activeTag(other);
+
+        // String comparison: handle .string == .obj.string
+        if ((left_tag == .string or (left_tag == .obj and self.obj.obj_type == .string)) and
+            (right_tag == .string or (right_tag == .obj and other.obj.obj_type == .string)))
+        {
+            const a = if (left_tag == .string) self.string else ObjString.cast(self.obj).chars;
+            const b = if (right_tag == .string) other.string else ObjString.cast(other.obj).chars;
+            return std.mem.eql(u8, a, b);
+        }
+
         if (left_tag != right_tag) return false;
 
         return switch (left_tag) {
             .number => self.number == other.number,
             .boolean => self.boolean == other.boolean,
-            .string => std.mem.eql(u8, self.string, other.string),
+            .string => unreachable, // handled above
             .obj => self.obj == other.obj,
             .nil => true,
+        };
+    }
+
+    /// Get the string content regardless of whether it's stored as .string or .obj.string.
+    pub fn getString(self: Value) ?[]const u8 {
+        return switch (self) {
+            .string => |s| s,
+            .obj => |o| if (o.obj_type == .string) ObjString.cast(o).chars else null,
+            else => null,
         };
     }
 };
 
 pub const ObjType = enum {
+    string,
     function,
     closure,
     upvalue,
     record,
+    array,
     native,
     module,
     process,
@@ -68,6 +91,10 @@ pub const Obj = struct {
 
     pub fn format(self: *Obj, writer: anytype) !void {
         switch (self.obj_type) {
+            .string => {
+                const s: *ObjString = @fieldParentPtr("obj", self);
+                try writer.print("\"{s}\"", .{s.chars});
+            },
             .function => {
                 const func: *ObjFunction = @fieldParentPtr("obj", self);
                 try writer.print("<fn {s}>", .{func.name});
@@ -78,6 +105,15 @@ pub const Obj = struct {
             },
             .upvalue => try writer.writeAll("<upvalue>"),
             .record => try writer.writeAll("<record>"),
+            .array => {
+                const a: *ObjArray = @fieldParentPtr("obj", self);
+                try writer.writeAll("[");
+                for (a.items.items, 0..) |item, i| {
+                    if (i > 0) try writer.writeAll(", ");
+                    try item.format(writer);
+                }
+                try writer.writeAll("]");
+            },
             .native => try writer.writeAll("<native fn>"),
             .module => try writer.writeAll("<module>"),
             .process => {
@@ -85,6 +121,26 @@ pub const Obj = struct {
                 try writer.print("<process {d}>", .{proc.id});
             },
         }
+    }
+};
+
+/// GC-tracked heap string. Created by string concatenation, tcpRead, etc.
+/// Source-code string literals remain as Value.string (pointing into source buffer).
+pub const ObjString = struct {
+    obj: Obj,
+    chars: []const u8,
+
+    pub fn init(allocator: std.mem.Allocator, chars: []const u8) !*ObjString {
+        const s = try allocator.create(ObjString);
+        s.* = .{
+            .obj = .{ .obj_type = .string, .next = null },
+            .chars = chars,
+        };
+        return s;
+    }
+
+    pub fn cast(obj: *Obj) *ObjString {
+        return @fieldParentPtr("obj", obj);
     }
 };
 
@@ -161,6 +217,23 @@ pub const ObjRecord = struct {
 
     pub fn deinit(self: *ObjRecord) void {
         self.fields.deinit();
+    }
+};
+
+/// GC-tracked array. Elements are Values stored in a dynamic ArrayList.
+pub const ObjArray = struct {
+    obj: Obj,
+    items: std.ArrayList(Value),
+
+    pub fn init() ObjArray {
+        return .{
+            .obj = .{ .obj_type = .array, .next = null },
+            .items = .{ .items = &.{}, .capacity = 0 },
+        };
+    }
+
+    pub fn deinit(self: *ObjArray, allocator: std.mem.Allocator) void {
+        self.items.deinit(allocator);
     }
 };
 

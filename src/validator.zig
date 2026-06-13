@@ -315,6 +315,12 @@ const Parser = struct {
                 continue;
             }
 
+            if (self.match(.left_bracket)) {
+                try self.expression();
+                try self.consume(.right_bracket, "Expect ']' after index.");
+                continue;
+            }
+
             break;
         }
     }
@@ -324,6 +330,17 @@ const Parser = struct {
 
         if (self.match(.left_brace)) {
             return self.recordLiteral();
+        }
+
+        if (self.match(.left_bracket)) {
+            if (!self.check(.right_bracket)) {
+                while (true) {
+                    try self.expression();
+                    if (!self.match(.comma)) break;
+                }
+            }
+            try self.consume(.right_bracket, "Expect ']' after array literal.");
+            return;
         }
 
         if (self.match(.left_paren)) {

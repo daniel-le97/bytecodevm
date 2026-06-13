@@ -684,6 +684,21 @@ pub const Compiler = struct {
                     self.emit4(@intFromEnum(OpCode.get_property), r_dst, r_callee, name_cx);
                     r_callee = r_dst;
                 }
+            } else if (self.match(&[_]TokenType{.left_bracket})) {
+                const saved_target = self.target_reg;
+                self.target_reg = null;
+                const r_idx = self.expression();
+                self.target_reg = saved_target;
+                self.consume(.right_bracket, "Expect ']' after index.") catch return r_callee;
+                if (self.match(&[_]TokenType{.equal})) {
+                    const r_val = self.expression();
+                    self.emit4(@intFromEnum(OpCode.index_store), r_callee, r_idx, r_val);
+                    r_callee = r_val;
+                    return r_callee;
+                }
+                const r_dst = self.allocReg();
+                self.emit4(@intFromEnum(OpCode.index_load), r_dst, r_callee, r_idx);
+                r_callee = r_dst;
             } else {
                 break;
             }
@@ -708,7 +723,9 @@ pub const Compiler = struct {
             return r;
         }
         if (self.match(&[_]TokenType{.left_brace})) {
-            const r_record = self.target_reg orelse self.allocReg();
+            const saved_target = self.target_reg;
+            self.target_reg = null;
+            const r_record = self.allocReg();
             self.emit2(@intFromEnum(OpCode.record_create), r_record);
             if (!self.check(.right_brace)) {
                 while (true) {
@@ -724,7 +741,31 @@ pub const Compiler = struct {
                 }
             }
             self.consume(.right_brace, "Expect '}' after record literal.") catch return r_record;
+            self.target_reg = saved_target;
             return r_record;
+        }
+        if (self.match(&[_]TokenType{.left_bracket})) {
+            const saved_target = self.target_reg;
+            self.target_reg = null;
+            const r_arr = self.allocReg();
+            self.emit2(@intFromEnum(OpCode.array_create), r_arr);
+            if (!self.check(.right_bracket)) {
+                while (true) {
+                    const r_val = self.expression();
+                    if (r_arr == r_val) {
+                        // Value landed in our array register — move it
+                        const r_tmp = self.allocReg();
+                        self.emit3(@intFromEnum(OpCode.move), r_tmp, r_val);
+                        self.emit3(@intFromEnum(OpCode.array_append), r_arr, r_tmp);
+                    } else {
+                        self.emit3(@intFromEnum(OpCode.array_append), r_arr, r_val);
+                    }
+                    if (!self.match(&[_]TokenType{.comma})) break;
+                }
+            }
+            self.consume(.right_bracket, "Expect ']' after array literal.") catch return r_arr;
+            self.target_reg = saved_target;
+            return r_arr;
         }
         if (self.match(&[_]TokenType{.number})) {
             const r = self.target_reg orelse self.allocReg();
